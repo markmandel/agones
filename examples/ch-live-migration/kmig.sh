@@ -34,6 +34,8 @@
 #   any: kmig.sh query - <ip> [kind]   one UDP request to the workload (kind: guest, xonotic)
 #   any: kmig.sh mig-events <id>   CH's migration events for a sandbox (memory iterations etc.)
 #   any: kmig.sh guest-mem <id>    guest memory use and the largest processes (debug console)
+#   any: kmig.sh identity <id> [cmdline]   the pod identity a workload process sees: env, the
+#        downward-API files and token from identity-pods.yaml (default process: "/init")
 set -u
 # udp_query <ip> <kind>: one request, the reply on one line. Kinds: guest (our echo workload on
 # :7777), xonotic (DarkPlaces connectionless ping -> "ack" on :26000, not rate limited, for
@@ -226,6 +228,11 @@ mig-events)
   tr -d '\n' <"$VMDIR/$CLH_EVENTS" | sed 's/}[[:space:]]*{/}\n{/g' | grep migration |
     sed -E 's/.*"secs": *([0-9]+), *"nanos": *([0-9]+).*"event": *"([a-z-]+)"(.*"properties": *(\{[^}]*\}|null))?.*/\1 \2 \3 \5/' |
     awk '{ t = $1 + $2 / 1e9; if (!t0) t0 = t; $1 = sprintf("%7.3fs", t - t0); $2 = ""; print }'
+  ;;
+identity)
+  # Read through /proc/<pid>/root so mounts are seen from the workload's own mount namespace.
+  bash "$0" console "$ID" 'for d in /proc/[0-9]*; do [ "$(tr "\0" " " <$d/cmdline 2>/dev/null)" = "'"${3:-/init}"' " ] && p=${d#/proc/}; done; echo PID=$p; echo ENV=$(tr "\0" "\n" </proc/$p/environ | grep -E "^(POD_NAME|HOSTNAME)="); echo NAME=$(cat /proc/$p/root/podinfo/name); echo UID=$(cat /proc/$p/root/podinfo/uid); echo HOST=$(cat /proc/$p/root/etc/hostname); echo TOKEN=$(cat /proc/$p/root/var/run/secrets/kubernetes.io/serviceaccount/token)' |
+    grep -E '^(PID|ENV|NAME|UID|HOST|TOKEN)='
   ;;
 guest-mem)
   bash "$0" console "$ID" 'grep --color=never -E "^(MemTotal|MemAvailable|Cached|Shmem|AnonPages):" /proc/meminfo; for p in /proc/[0-9]*; do r=$(grep VmRSS $p/status 2>/dev/null | tr -s " " | cut -d" " -f2); [ -n "$r" ] && echo "$r kB rss $(tr "\0" " " <$p/cmdline | cut -c1-60)"; done | sort -rn | head -4' | grep -v '^root@'
