@@ -17,13 +17,15 @@
 # and install them on every node of the `migration` minikube profile as a separate
 # `kata-clh-mig` runtime class, leaving the stock `kata-clh` class untouched as a control. Run
 # from the host. Re-run after changes (only new pods pick up new binaries).
-# Usage: install-mig-shim.sh [kata-containers dir] [cloud-hypervisor dir]
+# Usage: [P=<minikube profile>] install-mig-shim.sh [kata-containers dir] [cloud-hypervisor dir]
+#   P defaults to migration (kvm2); mig-docker is the docker-driver profile (host kernel).
 #   defaults ~/workspace/kata-containers and ~/workspace/cloud-hypervisor (skipped if missing).
 #   CH >= v55 needs host kernel 6.8; on minikube (6.6) check out the CH fork's v55-kernel-6.6 branch.
 set -euo pipefail
 KATA=${1:-$HOME/workspace/kata-containers}
 CHDIR=${2:-$HOME/workspace/cloud-hypervisor}
-P=migration
+P=${P:-migration}
+K="kubectl --context $P"
 
 make -C "$KATA/src/runtime" containerd-shim-v2 >/dev/null
 "$KATA/src/runtime/containerd-shim-kata-v2" --version
@@ -36,7 +38,7 @@ if [ -d "$CHDIR" ]; then
   "$CHBIN" --version
 fi
 
-for node in $(kubectl get nodes -o jsonpath='{.items[*].metadata.name}'); do
+for node in $($K get nodes -o jsonpath='{.items[*].metadata.name}'); do
   echo "== $node"
   minikube -p $P cp "$KATA/src/runtime/containerd-shim-kata-v2" "$node:/home/docker/containerd-shim-kata-mig-v2"
   [ -n "$CHBIN" ] && minikube -p $P cp "$CHBIN" "$node:/home/docker/cloud-hypervisor-mig"
@@ -45,6 +47,6 @@ for node in $(kubectl get nodes -o jsonpath='{.items[*].metadata.name}'); do
   minikube -p $P ssh -n "$node" -- "sudo bash /home/docker/install-mig-shim-node.sh"
 done
 
-kubectl get runtimeclass kata-clh-mig >/dev/null 2>&1 || kubectl get runtimeclass kata-clh -o json |
-  jq '.metadata = {name: "kata-clh-mig"} | .handler = "kata-clh-mig"' | kubectl apply -f -
-kubectl get runtimeclass kata-clh-mig
+$K get runtimeclass kata-clh-mig >/dev/null 2>&1 || $K get runtimeclass kata-clh -o json |
+  jq '.metadata = {name: "kata-clh-mig"} | .handler = "kata-clh-mig"' | $K apply -f -
+$K get runtimeclass kata-clh-mig

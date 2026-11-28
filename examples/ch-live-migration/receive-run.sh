@@ -19,13 +19,20 @@
 # Needs install-mig-shim.sh and the ch-mig-guest:0.1 image loaded (see the plan's rebuild steps).
 # PODS=<file> picks the pod pair (default receive-pods.yaml); KIND=guest|xonotic the UDP probe,
 # QKIND (default KIND) the one-off before/after query (xonotic-status shows the game state).
+# P picks the minikube profile (default migration; mig-docker for the docker driver): node names
+# and node 2's IP come from it, and the pod files' nodeName lines are rewritten to match.
 set -euo pipefail
 cd "$(dirname "$0")"
-P=migration N1=migration N2=migration-m02 N2IP=192.168.39.241
+P=${P:-migration} N1=${P:-migration} N2=${P:-migration}-m02
+kubectl() { command kubectl --context "$P" "$@"; }
+N2IP=$(kubectl get node "$N2" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
 K=/home/docker/kmig.sh
 PODS=${PODS:-receive-pods.yaml} KIND=${KIND:-guest}; QKIND=${QKIND:-$KIND}
 on() { local n=$1; shift; minikube -p $P ssh -n "$n" -- "sudo $*"; }
-pod() { python3 -I -c "print(open('$PODS').read().split('---')[$1])"; }
+pod() {
+  python3 -I -c "print(open('$PODS').read().split('---')[$1])" |
+    sed -e "s/nodeName: migration-m02$/nodeName: $N2/" -e "s/nodeName: migration$/nodeName: $N1/"
+}
 
 # Fresh nodes: the work dir and the node-side script.
 for n in $N1 $N2; do
