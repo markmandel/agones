@@ -1,0 +1,43 @@
+# Copyright Contributors to Agones a Series of LF Projects, LLC.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The Xonotic example as a real Agones GameServer under kata-clh-mig: the image's SDK wrapper
+# (Ready, health pings) with 4 bots, pinned to node 1. gs-run.sh migrates its pod into a
+# hand-built placeholder pod on node 2. NODE is replaced by gs-run.sh.
+apiVersion: agones.dev/v1
+kind: GameServer
+metadata:
+  name: xonotic-mig
+spec:
+  ports:
+    - name: default
+      containerPort: 26000
+      protocol: UDP
+  health:
+    # Kata: the SDK sidecar starts well before the game container (see simple-game-server).
+    initialDelaySeconds: 60
+  template:
+    spec:
+      runtimeClassName: kata-clh-mig
+      nodeSelector:
+        kubernetes.io/hostname: NODE
+      containers:
+        - name: xonotic
+          image: us-docker.pkg.dev/agones-images/examples/xonotic-example:2.8
+          command: ["/home/xonotic/wrapper", "-i", "/home/xonotic/Xonotic/server_linux.sh",
+                    "-args", "+bot_number 4 +bot_join_empty 1"]
+          resources:
+            requests:
+              memory: 700Mi
+              cpu: 200m

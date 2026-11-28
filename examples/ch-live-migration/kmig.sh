@@ -31,6 +31,8 @@
 #   src: kmig.sh migrate-out <id> <dst-ip> [port]  pod 1 -> pod 2: the source shim sends its VM
 #   dst: kmig.sh diff-recv <placeholder-id> [port]   pod 1 -> pod 2: start once it's waiting
 #   src: kmig.sh diff-send <id> <dst-ip> [port]      pod 1 -> pod 2: container writable layers
+#   src: kmig.sh atomic-list <id>    pod 1 -> pod 2: kubelet atomic-writer dirs (..<timestamp>)
+#   dst: kmig.sh atomic-alias <placeholder-id> <vol/..ts>...   recreate them (copies of ..data)
 #   any: kmig.sh query - <ip> [kind]   one UDP request to the workload (kind: guest, xonotic)
 #   any: kmig.sh mig-events <id>   CH's migration events for a sandbox (memory iterations etc.)
 #   any: kmig.sh guest-mem <id>    guest memory use and the largest processes (debug console)
@@ -133,6 +135,24 @@ probe)
     printf '%s %s\n' "$(date +%T.%3N)" "$(udp_query "$3" "${4:-guest}")"
     sleep 0.05
   done >$W/kprobe-$ID.log 2>&1
+  ;;
+atomic-list)
+  # Projected/secret/configmap/downward-API volumes are kubelet atomic-writer dirs: files are
+  # symlinks into ..data, which points at a per-pod ..<timestamp> dir. The guest holds inodes
+  # under the source's timestamp dir (e.g. the SDK sidecar reading its token), and virtiofsd's
+  # restore re-opens them by path, so the destination needs the same names.
+  pid=$(pgrep -f "^/opt/kata/bin/containerd-shim-kata(-mig)?-v2 .*-id $ID") || { echo "no shim for $ID"; exit 1; }
+  nsenter -t "$pid" -m sh -c "cd ${SHARED%/shared}/mounts && ls -d */..2* 2>/dev/null"
+  ;;
+atomic-alias)
+  pid=$(pgrep -f "^/opt/kata/bin/containerd-shim-kata(-mig)?-v2 .*-id $ID") || { echo "no shim for $ID"; exit 1; }
+  shift 2
+  for e in "$@"; do
+    # Kata binds volumes read-only in the shim's namespace; kubelet's tmpfs underneath is rw.
+    d=${SHARED%/shared}/mounts/${e%%/*} t=${e#*/}
+    nsenter -t "$pid" -m sh -c "[ -e '$d/$t' ] || { mount -o remount,bind,rw '$d' && mkdir '$d/$t' &&
+      cp -a '$d/..data/.' '$d/$t/'; r=\$?; mount -o remount,bind,ro '$d'; exit \$r; }" && echo "alias $e"
+  done
   ;;
 pod-ip)
   # pod-ip <placeholder-id>: the pod IP of a waiting placeholder. kubelet doesn't publish it
