@@ -92,7 +92,11 @@ T0=$(on $N1 date +%T.%3N | tr -d '\r')
 # With CH's receive-migration net_fds support the NIC stays attached and the placeholder supplies
 # its own tap. UNPLUG=1 uses the earlier workaround (unplug the source NIC first) for comparison.
 if [ "${UNPLUG:-0}" = 1 ]; then on $N1 bash $K unplug "$S"; fi
-on $N1 bash $K migrate-out "$S" $N2IP 6000
+# Failure testing: FAIL=dst-virtiofsd unlinks the placeholder's virtiofsd socket, so the receive
+# fails after the source saved its device state; TRACE=1 straces the source CH (needs strace).
+[ "${TRACE:-0}" = 1 ] && on $N1 bash $K trace-ch "$S"
+[ "${FAIL:-}" = dst-virtiofsd ] && on $N2 bash $K break-virtiofsd "$D"
+on $N1 bash $K migrate-out "$S" $N2IP 6000 || true
 kubectl wait pod/mig-dst --for=condition=Ready --timeout=60s >/dev/null
 sleep 3
 on $N1 bash $K probe-stop src
