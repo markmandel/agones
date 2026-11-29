@@ -31,6 +31,9 @@
 #   src: kmig.sh migrate-out <id> <dst-ip> [port]  pod 1 -> pod 2: the source shim sends its VM
 #   dst: kmig.sh diff-recv <placeholder-id> [port]   pod 1 -> pod 2: start once it's waiting
 #   src: kmig.sh diff-send <id> <dst-ip> [port]      pod 1 -> pod 2: container writable layers
+#   dst: kmig.sh break-virtiofsd <id>  failure testing: unlink a waiting placeholder's virtiofsd
+#        socket, so the receive fails restoring virtio-fs after the source saved its state
+#   src: kmig.sh trace-ch <id>     strace the sandbox's CH (writes, exit) to $W/ch-strace.log
 #   any: kmig.sh query - <ip> [kind]   one UDP request to the workload (kind: guest, xonotic)
 #   any: kmig.sh mig-events <id>   CH's migration events for a sandbox (memory iterations etc.)
 #   any: kmig.sh guest-mem <id>    guest memory use and the largest processes (debug console)
@@ -133,6 +136,17 @@ probe)
     printf '%s %s\n' "$(date +%T.%3N)" "$(udp_query "$3" "${4:-guest}")"
     sleep 0.05
   done >$W/kprobe-$ID.log 2>&1
+  ;;
+break-virtiofsd)
+  # Not a kill: the shim stops the VM when virtiofsd exits, and the send would fail at connect.
+  rm "$VMDIR/virtiofsd.sock" && echo "unlinked $VMDIR/virtiofsd.sock"
+  ;;
+trace-ch)
+  # Kata sends CH's own log to /dev/null; its writes show the error chain. Needs strace.
+  ch=$(pgrep -f "^/opt/kata/bin/cloud-hypervisor(-mig)? --api-socket $VMDIR/") || { echo "no CH for $ID"; exit 1; }
+  setsid nohup strace -f -tt -p "$ch" -e trace=write,exit_group -s 400 -o $W/ch-strace.log \
+    >/dev/null 2>&1 </dev/null &
+  sleep 1; echo "tracing CH $ch"
   ;;
 pod-ip)
   # pod-ip <placeholder-id>: the pod IP of a waiting placeholder. kubelet doesn't publish it
