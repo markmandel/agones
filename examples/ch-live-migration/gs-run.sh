@@ -88,8 +88,6 @@ on $N2 "bash -c '(setsid nohup bash $K diff-recv $D 6101 >/tmp/mig/kdiff.log 2>&
 on $N1 bash $K diff-send "$S" $N2IP 6101
 sleep 1
 on $N2 cat /tmp/mig/kdiff.log
-ATOMIC=$(on $N1 bash $K atomic-list "$S" | tr -d '\r' | tr '\n' ' ')
-[ -n "${NOALIAS:-}" ] || on $N2 bash $K atomic-alias "$D" $ATOMIC
 
 DIP=$(on $N2 bash $K pod-ip "$D" | tr -d '\r')
 echo "placeholder pod IP $DIP"
