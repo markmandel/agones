@@ -96,7 +96,12 @@ if [ "${UNPLUG:-0}" = 1 ]; then on $N1 bash $K unplug "$S"; fi
 # fails after the source saved its device state; TRACE=1 straces the source CH (needs strace).
 [ "${TRACE:-0}" = 1 ] && on $N1 bash $K trace-ch "$S"
 [ "${FAIL:-}" = dst-virtiofsd ] && on $N2 bash $K break-virtiofsd "$D"
-on $N1 bash $K migrate-out "$S" $N2IP 6000 || true
+# RESTART=1 (with FAIL): start a new source virtiofsd once the send fails, as the management
+# layer has to for CH to reconnect (cloud-hypervisor#9522).
+out=$(on $N1 bash $K migrate-out "$S" $N2IP 6000 | tr -d '\r' || true); echo "$out"
+if [ "${RESTART:-0}" = 1 ] && ! grep -q 'HTTP 200' <<<"$out"; then
+  on $N1 bash $K restart-virtiofsd "$S"
+fi
 kubectl wait pod/mig-dst --for=condition=Ready --timeout=60s >/dev/null
 sleep 3
 on $N1 bash $K probe-stop src
