@@ -33,6 +33,8 @@
 #   src: kmig.sh diff-send <id> <dst-ip> [port]      pod 1 -> pod 2: container writable layers
 #   dst: kmig.sh break-virtiofsd <id>  failure testing: unlink a waiting placeholder's virtiofsd
 #        socket, so the receive fails restoring virtio-fs after the source saved its state
+#   src: kmig.sh restart-virtiofsd <id>  after a failed send: start a new virtiofsd on the
+#        source's socket, for CH to reconnect to and load the saved state into
 #   src: kmig.sh trace-ch <id>     strace the sandbox's CH (writes, exit) to $W/ch-strace.log
 #   any: kmig.sh query - <ip> [kind]   one UDP request to the workload (kind: guest, xonotic)
 #   any: kmig.sh mig-events <id>   CH's migration events for a sandbox (memory iterations etc.)
@@ -140,6 +142,17 @@ probe)
 break-virtiofsd)
   # Not a kill: the shim stops the VM when virtiofsd exits, and the send would fail at connect.
   rm "$VMDIR/virtiofsd.sock" && echo "unlinked $VMDIR/virtiofsd.sock"
+  ;;
+restart-virtiofsd)
+  # virtiofsd exits when the snapshot disconnects it; CH (with cloud-hypervisor#9522) reconnects
+  # after a failed migration and restores its saved state. Kata passes virtiofsd a listening
+  # --fd, so start it on the path instead, with the shim's other arguments. The shim has its own
+  # mount namespace, where it bind-mounts the containers into shared/: run virtiofsd in it.
+  shim=$(pgrep -f "^/opt/kata/bin/containerd-shim-kata-mig-v2 .*-id $ID") || { echo "no shim for $ID"; exit 1; }
+  rm -f "$VMDIR/virtiofsd.sock"
+  setsid nohup nsenter -t "$shim" -m /opt/kata/libexec/virtiofsd --syslog --cache=auto --shared-dir="$SHARED" \
+    --socket-path="$VMDIR/virtiofsd.sock" --announce-submounts >/dev/null 2>&1 </dev/null &
+  wait_sock "$VMDIR/virtiofsd.sock" && echo "virtiofsd restarted on $VMDIR/virtiofsd.sock"
   ;;
 trace-ch)
   # Kata sends CH's own log to /dev/null; its writes show the error chain. Needs strace.
