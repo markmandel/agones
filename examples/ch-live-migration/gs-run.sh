@@ -20,6 +20,7 @@
 # with no Agones labels or owner, so Agones doesn't know about it. Pod 1 is left running:
 # inspect what kubelet and Agones do once its VM has left, then delete it by hand.
 # Needs Agones and the kata-clh-mig runtime class (see the plan). P picks the minikube profile.
+# RC=<runtime class> overrides kata-clh-mig (e.g. kata-clh-rs-mig, the runtime-rs shim).
 set -euo pipefail
 cd "$(dirname "$0")"
 P=${P:-mig-docker} N1=${P:-mig-docker} N2=${P:-mig-docker}-m02
@@ -40,7 +41,7 @@ done
 kubectl delete gs $GS --ignore-not-found --wait=true --timeout=120s >/dev/null
 kubectl delete pod $DST --ignore-not-found --wait=true --timeout=120s >/dev/null
 
-sed "s/NODE/$N1/" xonotic-gameserver.yaml | kubectl apply -f - >/dev/null
+sed -e "s/NODE/$N1/" -e "s/runtimeClassName: kata-clh-mig$/runtimeClassName: ${RC:-kata-clh-mig}/" xonotic-gameserver.yaml | kubectl apply -f - >/dev/null
 kubectl label gs $GS mig=xonotic --overwrite >/dev/null
 echo "$(ts) waiting for $GS to be Ready"
 kubectl wait gs/$GS --for=jsonpath='{.status.state}'=Ready --timeout=300s >/dev/null
