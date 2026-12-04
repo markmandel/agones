@@ -19,6 +19,7 @@
 # Needs install-mig-shim.sh and the ch-mig-guest:0.1 image loaded (see the plan's rebuild steps).
 # PODS=<file> picks the pod pair (default receive-pods.yaml); KIND=guest|xonotic the UDP probe,
 # QKIND (default KIND) the one-off before/after query (xonotic-status shows the game state).
+# RC=<runtime class> overrides kata-clh-mig (e.g. kata-clh-rs-mig, the runtime-rs shim).
 # P picks the minikube profile (default migration; mig-docker for the docker driver): node names
 # and node 2's IP come from it, and the pod files' nodeName lines are rewritten to match.
 set -euo pipefail
@@ -31,7 +32,8 @@ PODS=${PODS:-receive-pods.yaml} KIND=${KIND:-guest}; QKIND=${QKIND:-$KIND}
 on() { local n=$1; shift; minikube -p $P ssh -n "$n" -- "sudo $*"; }
 pod() {
   python3 -I -c "print(open('$PODS').read().split('---')[$1])" |
-    sed -e "s/nodeName: migration-m02$/nodeName: $N2/" -e "s/nodeName: migration$/nodeName: $N1/"
+    sed -e "s/nodeName: migration-m02$/nodeName: $N2/" -e "s/nodeName: migration$/nodeName: $N1/" \
+      -e "s/runtimeClassName: kata-clh-mig$/runtimeClassName: ${RC:-kata-clh-mig}/"
 }
 
 # Fresh nodes: the work dir and the node-side script.
@@ -65,13 +67,13 @@ on $N2 "bash -c 'ss -tln | grep -q \":6000 \" || bash $K bridge-in - 6000'"
 
 on $N2 rm -f /run/vc/migrate-in.sock   # a stale socket would look like a waiting placeholder
 pod 1 | sed -e "s/SOURCE_SANDBOX/$S/" -e "s/SOURCE_GUEST_ID/$C/" | kubectl apply -f - >/dev/null
-D=
+D= W8=
 for _ in $(seq 60); do
   D=$(on $N2 crictl pods --name mig-dst --state ready -q --no-trunc 2>/dev/null | tr -d '\r')
-  [ -n "$D" ] && on $N2 test -S /run/vc/migrate-in.sock 2>/dev/null && break
+  [ -n "$D" ] && on $N2 test -S /run/vc/migrate-in.sock 2>/dev/null && W8=1 && break
   sleep 1
 done
-[ -n "$D" ] || { echo "placeholder never started waiting"; exit 1; }
+[ -n "$W8" ] || { echo "placeholder never started waiting"; exit 1; }
 echo "placeholder sandbox $D is waiting to receive"
 
 on $N2 "bash -c '(setsid nohup bash $K diff-recv $D 6101 >/tmp/mig/kdiff.log 2>&1 </dev/null &); sleep 1'"

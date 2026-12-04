@@ -63,20 +63,37 @@ cmd=${1:-}; ID=${2:-}
 VMDIR=/run/vc/vm/$ID
 CLH_EVENTS=clh-events.json
 SHARED=/run/kata-containers/shared/sandboxes/$ID/shared
+# Container rootfs mounts (in the shim's mount ns), the virtiofsd and vsock sockets, and the shim
+# management socket: Go shim (kata-clh-mig) by default, runtime-rs (kata-clh-rs-mig) when the
+# sandbox has a /run/kata/<id> dir.
+MOUNTS=${SHARED%/shared}/mounts
+VFSDSOCK=$VMDIR/virtiofsd.sock
+VSOCK=$VMDIR/clh.sock
+CHAPI=$VMDIR/clh-api.sock
+MGMT=/run/vc/sbs/$ID/shim-monitor.sock
+if [ -n "$ID" ] && [ "$ID" != - ] && [ -d /run/kata/$ID ]; then
+  VMDIR=/run/kata/$ID
+  MOUNTS=${SHARED%/shared}/rw/passthrough
+  VFSDSOCK=$VMDIR/root/virtiofsd.sock
+  VSOCK=$VMDIR/ch-vm.sock
+  CHAPI=$VMDIR/ch-api.sock
+  MGMT=$VMDIR/shim-monitor.sock
+fi
+SHIMS='/opt/kata/bin/containerd-shim-kata(-mig|-rs-mig)?-v2'
 
 wait_sock() { for _ in $(seq 50); do [ -S "$1" ] && return 0; sleep 0.1; done; echo "timeout waiting for $1"; return 1; }
-src_api() { echo "$VMDIR/clh-api.sock"; }
+src_api() { echo "$CHAPI"; }
 
 case "$cmd" in
 unplug)
   $CHR --api-socket "$(src_api)" remove-device _net1 && echo "removed _net1"
   ;;
 freeze)
-  pid=$(pgrep -f "^/opt/kata/bin/containerd-shim-kata(-mig)?-v2 .*-id $ID") || { echo "no shim for $ID"; exit 1; }
+  pid=$(pgrep -f "^$SHIMS .*-id $ID") || { echo "no shim for $ID"; exit 1; }
   kill -STOP $pid && echo "shim $pid stopped"
   ;;
 thaw)
-  pid=$(pgrep -f "^/opt/kata/bin/containerd-shim-kata(-mig)?-v2 .*-id $ID") && kill -CONT $pid && echo "shim $pid continued"
+  pid=$(pgrep -f "^$SHIMS .*-id $ID") && kill -CONT $pid && echo "shim $pid continued"
   ;;
 cleanup)
   # Undo this script's state for <id> on this node: destination CH/virtiofsd, copied tree,
@@ -105,7 +122,7 @@ tree-recv)
   ;;
 tree-send)
   # tree-send <id> <dst-ip> [port]: tar the shared/ tree from inside the shim's mount namespace.
-  pid=$(pgrep -f "^/opt/kata/bin/containerd-shim-kata(-mig)?-v2 .*-id $ID") || { echo "no shim for $ID"; exit 1; }
+  pid=$(pgrep -f "^$SHIMS .*-id $ID") || { echo "no shim for $ID"; exit 1; }
   awk '{print $5}' /proc/$pid/mountinfo | grep "^$SHARED/" >$W/.kmig-mounts
   nsenter -t "$pid" -m tar -cf - --numeric-owner -C "$SHARED" . -C $W .kmig-mounts |
     socat -u - TCP:$3:${4:-6100}
@@ -114,10 +131,10 @@ diff-send)
   # diff-send <id> <dst-ip> [port]: pod 1 -> pod 2. Send each container's rootfs writable layer
   # (overlay upperdir: files the container or agent created, e.g. mount points) as a tar
   # stream per container, with paths prefixed by the source container ID.
-  pid=$(pgrep -f "^/opt/kata/bin/containerd-shim-kata(-mig)?-v2 .*-id $ID") || { echo "no shim for $ID"; exit 1; }
-  grep -E " ${SHARED%/shared}/mounts/[^ ]+/rootfs " /proc/$pid/mountinfo |
+  pid=$(pgrep -f "^$SHIMS .*-id $ID") || { echo "no shim for $ID"; exit 1; }
+  grep -E " $MOUNTS/[^ ]+/rootfs " /proc/$pid/mountinfo |
     while read -r line; do
-      cid=$(echo "$line" | awk '{print $5}' | sed -E 's|.*/mounts/([^/]+)/rootfs$|\1|')
+      cid=$(echo "$line" | awk '{print $5}' | sed -E 's|.*/([^/]+)/rootfs$|\1|')
       upper=$(echo "$line" | grep -o 'upperdir=[^,]*' | cut -d= -f2)
       tar -cf - --numeric-owner -C "$upper" --transform "s,^\.,$cid/rootfs," . && echo "$cid $upper" >&2
     done | socat -u - TCP:$3:${4:-6101}
@@ -125,10 +142,10 @@ diff-send)
 diff-recv)
   # diff-recv <placeholder-sandbox-id> [port]: unpack diff-send's stream into the placeholder's
   # rootfs mounts (named by source container ID) inside its shim's mount namespace.
-  pid=$(pgrep -f "^/opt/kata/bin/containerd-shim-kata(-mig)?-v2 .*-id $ID") || { echo "no shim for $ID"; exit 1; }
+  pid=$(pgrep -f "^$SHIMS .*-id $ID") || { echo "no shim for $ID"; exit 1; }
   socat -u TCP-LISTEN:${3:-6101},reuseaddr - |
-    nsenter -t "$pid" -m tar -xi --numeric-owner -C "${SHARED%/shared}/mounts"
-  echo "diff received into ${SHARED%/shared}/mounts"
+    nsenter -t "$pid" -m tar -xi --numeric-owner -C "$MOUNTS"
+  echo "diff received into $MOUNTS"
   ;;
 probe)
   # probe <name> <ip> [kind]: UDP request about every 0.1s (0.2s when unanswered), timestamped,
@@ -141,7 +158,7 @@ probe)
   ;;
 break-virtiofsd)
   # Not a kill: the shim stops the VM when virtiofsd exits, and the send would fail at connect.
-  rm "$VMDIR/virtiofsd.sock" && echo "unlinked $VMDIR/virtiofsd.sock"
+  rm "$VFSDSOCK" && echo "unlinked $VFSDSOCK"
   ;;
 restart-virtiofsd)
   # virtiofsd exits when the snapshot disconnects it; CH (with cloud-hypervisor#9522) reconnects
@@ -191,7 +208,7 @@ dst)
   # The Kata shim has its own mount namespace, where shared/ is a read-only bind of mounts/
   # with the container rootfs and volumes under it. On the source node, run virtiofsd there.
   NS=()
-  shim=$(pgrep -f "^/opt/kata/bin/containerd-shim-kata(-mig)?-v2 .*-id $ID") && NS=(nsenter -t "$shim" -m --)
+  shim=$(pgrep -f "^$SHIMS .*-id $ID") && NS=(nsenter -t "$shim" -m --)
   setsid nohup "${NS[@]}" $VFSD --socket-path="$VMDIR/virtiofsd.sock" --shared-dir="$SHARED" --cache=auto \
     --thread-pool-size=1 --announce-submounts --migration-mode=find-paths --log-level=info \
     >$W/kvfsd-dst.log 2>&1 </dev/null &
@@ -214,7 +231,7 @@ send)
 migrate-out)
   # migrate-out <id> <dst-ip> [port]: ask the source pod's (kata-clh-mig) shim to live-migrate its
   # VM to a waiting placeholder. Returns when the migration finished (200) or failed (500).
-  curl -sS --max-time 660 --unix-socket "/run/vc/sbs/$ID/shim-monitor.sock" -X POST \
+  curl -sS --max-time 660 --unix-socket "$MGMT" -X POST \
     "http://localhost/migrate?dest=$3:${4:-6000}" -w "HTTP %{http_code}\n"
   ;;
 bridge-in)
@@ -242,7 +259,7 @@ plug)
   bash "$0" console "$ID" "I=\$(ls /sys/class/net | grep -v '^lo\$' | head -1); ip link set \$I up; ip addr add $3/24 dev \$I; ip -br addr"
   ;;
 console)
-  VS="$VMDIR/clh.sock"; [ -S $W/kvsock.sock ] && VS=$W/kvsock.sock
+  VS="$VSOCK"; [ -S $W/kvsock.sock ] && VS=$W/kvsock.sock
   { echo "CONNECT 1026"; sleep 1; echo "$3"; sleep 2; } |
     timeout 6 socat - UNIX-CONNECT:"$VS" 2>/dev/null | sed 's/\x1b\[[0-9;]*[mK]//g' | tail -n +2
   ;;
