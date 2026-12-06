@@ -24,6 +24,8 @@
 #   cr.sh pagesrv <n> <dst-pod> [port]       pre-copy: receive n pre-dumps + the final dump, restore
 #   cr.sh predump <container-name> <dst-ip> <n> [port]   pre-copy send (run pagesrv first)
 #   cr.sh lazyrecv <n> <dst-pod> <src-ip> [port]          post-copy receive + restore
+#   cr.sh lazysend <container-name> <dst-ip> <dst-port> <src-ip> [lazy-port]   post-copy send to
+#                                            a pod waiting in the runc-mig runtime
 #   cr.sh lazydump <container-name> <dst-ip> <n> <src-ip> [port]   post-copy send (lazyrecv first)
 #   cr.sh probe <name> <ip> [kind] / probe-stop <name> / outage - <start-time> / query - <ip> [kind]
 set -euo pipefail
@@ -206,6 +208,32 @@ lazydump)
   tar -cf - -C $W/out/img . | socat -u - TCP:$dst:$((port + 1))
   t2=$(ms)
   echo "lazy dump $((t1 - t0))ms (frozen), images $((t2 - t1))ms ($(du -sh $W/out/img | cut -f1))"
+  wait $dump
+  echo "source exited $(($(ms) - t2))ms later, once all pages were fetched"
+  ;;
+lazysend)
+  # lazysend <container-name> <dst-ip> <dst-port> <src-ip> [lazy-port]: post-copy to a pod
+  # waiting in runc-mig (migrate.agones.dev/receive). The container's state and writable layer
+  # go to <dst-ip>:<dst-port>; it stays frozen, serving its memory on <src-ip>:<lazy-port>
+  # until the destination has all of it, then exits.
+  C=$(crictl ps --name "$ARG" -q --no-trunc | head -1)
+  [ -n "$C" ] || { echo "no running container $ARG"; exit 1; }
+  dst=$3; dport=$4; src=$5; lport=${6:-6303}
+  rm -rf $W/out && mkdir -p $W/out/img
+  B=$TASKS/$C
+  upper=$(grep -o 'upperdir=[^,]*' <(grep " $B/rootfs " /proc/self/mountinfo) | cut -d= -f2)
+  tar -cf $W/out/img/rootfs-diff.tar --numeric-owner -C "$upper" .
+  echo "$src:$lport" >$W/out/img/source
+  rm -f $W/out/status && mkfifo $W/out/status
+  t0=$(ms)
+  runc --root $RUNC_K8S checkpoint --lazy-pages --page-server "$src:$lport" --status-fd 3 \
+    --image-path $W/out/img/criu --work-path $W/out/work --file-locks "$C" 3>$W/out/status &
+  dump=$!
+  head -c1 $W/out/status >/dev/null
+  t1=$(ms)
+  tar -cf - -C $W/out/img . | socat -u - TCP:$dst:$dport
+  t2=$(ms)
+  echo "lazy dump $((t1 - t0))ms (frozen), state $((t2 - t1))ms ($(du -sh $W/out/img | cut -f1))"
   wait $dump
   echo "source exited $(($(ms) - t2))ms later, once all pages were fetched"
   ;;

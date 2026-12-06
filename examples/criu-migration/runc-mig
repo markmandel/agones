@@ -1,0 +1,102 @@
+#!/bin/bash
+# Copyright Contributors to Agones a Series of LF Projects, LLC.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# runc-mig: a runc wrapper (containerd runc shim BinaryName) that receives a CRIU live migration.
+#
+# A pod annotated migrate.agones.dev/receive: "<container-name>=<port>[,...]" doesn't start those
+# containers: `create` waits on <port> for a migration (cr.sh lazysend from the source node), then
+# restores the source's process into the bundle kubelet prepared, with CRIU lazy pages fetching
+# its memory from the source while it runs. `start` is then a no-op. Everything else is runc.
+set -uo pipefail
+RUNC=/usr/bin/runc
+CRIU=/usr/local/sbin/criu
+STATE=/run/runc-mig
+RECEIVE_TIMEOUT=${RECEIVE_TIMEOUT:-120}
+
+args=("$@")
+globals=()
+i=0
+while [ $i -lt ${#args[@]} ]; do
+  case "${args[$i]}" in
+  --root | --log | --log-format | --criu) globals+=("${args[$i]}" "${args[$((i + 1))]}"); i=$((i + 2)) ;;
+  -*) globals+=("${args[$i]}"); i=$((i + 1)) ;;
+  *) break ;;
+  esac
+done
+cmd=${args[$i]:-}
+rest=("${args[@]:$((i + 1))}")
+id=${rest[-1]:-}
+
+log() { echo "$(date +%T.%3N) $id: $*" >>$STATE/runc-mig.log; }
+
+# The receive port for this container, from the pod annotation (empty: not receiving).
+receive_port() {
+  local cfg=$1 name pairs
+  name=$(jq -r '.annotations["io.kubernetes.cri.container-name"] // empty' "$cfg")
+  pairs=$(jq -r '.annotations["migrate.agones.dev/receive"] // empty' "$cfg")
+  [ -n "$name" ] && [ -n "$pairs" ] || return 0
+  tr ',' '\n' <<<"$pairs" | awk -F= -v n="$name" '$1 == n { print $2 }'
+}
+
+case "$cmd" in
+create)
+  bundle= pidfile=
+  for ((j = 0; j < ${#rest[@]}; j++)); do
+    case "${rest[$j]}" in
+    --bundle | -b) bundle=${rest[$((j + 1))]} ;;
+    --pid-file) pidfile=${rest[$((j + 1))]} ;;
+    esac
+  done
+  mkdir -p $STATE
+  port=$(receive_port "$bundle/config.json")
+  [ -n "$port" ] || exec $RUNC "$@"
+
+  dir=$STATE/$id
+  rm -rf "$dir" && mkdir -p "$dir/img" "$dir/work"
+  log "waiting for a migration on port $port"
+  if ! timeout "$RECEIVE_TIMEOUT" socat -u TCP-LISTEN:"$port",reuseaddr - | tar -x -C "$dir/img"; then
+    log "no migration received"; echo "runc-mig: no migration received on port $port" >&2; exit 1
+  fi
+  t0=$(date +%s%3N)
+  rootfs=$(jq -r '.root.path' "$bundle/config.json")
+  case "$rootfs" in /*) ;; *) rootfs=$bundle/$rootfs ;; esac
+  tar -xf "$dir/img/rootfs-diff.tar" -C "$rootfs"
+  src=$(cat "$dir/img/source")
+  setsid $CRIU lazy-pages --page-server --address "${src%:*}" --port "${src##*:}" -D "$dir/img/criu" \
+    -W "$dir/work" -o lazy-pages.log -v2 </dev/null >/dev/null 2>&1 &
+  for _ in $(seq 200); do [ -S "$dir/work/lazy-pages.socket" ] && break; sleep 0.01; done
+  if [ ! -S "$dir/work/lazy-pages.socket" ]; then
+    log "lazy-pages daemon didn't start"; echo "runc-mig: lazy-pages daemon didn't start" >&2; exit 1
+  fi
+  if ! $RUNC "${globals[@]}" restore --detach --lazy-pages --image-path "$dir/img/criu" \
+    --work-path "$dir/work" --bundle "$bundle" --pid-file "$pidfile" --file-locks "$id"; then
+    log "restore failed"; exit 1
+  fi
+  touch "$STATE/$id.restored"
+  log "restored in $(($(date +%s%3N) - t0))ms (memory still arriving), pid $(cat "$pidfile")"
+  ;;
+start)
+  # A restored container is already running.
+  [ -f "$STATE/$id.restored" ] && { log "start: already running (restored)"; exit 0; }
+  exec $RUNC "$@"
+  ;;
+delete)
+  rm -rf "${STATE:?}/$id" "$STATE/$id.restored"
+  exec $RUNC "$@"
+  ;;
+*)
+  exec $RUNC "$@"
+  ;;
+esac
