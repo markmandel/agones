@@ -1,0 +1,45 @@
+# Copyright Contributors to Agones a Series of LF Projects, LLC.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# CRIU spike: a Xonotic GameServer (wrapper that reconnects to the SDK sidecar, see
+# xonotic-reconnect/) on node 1, for gs-rx-run.sh.
+apiVersion: agones.dev/v1
+kind: GameServer
+metadata:
+  name: xonotic-rx
+spec:
+  ports:
+    - name: default
+      containerPort: 26000
+      protocol: UDP
+  sdkServer:
+    logLevel: Debug   # logs each health ping
+  health:
+    # The destination pod's sidecar starts while its game container waits for the migration.
+    initialDelaySeconds: 60
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: criu
+      restartPolicy: Never   # checkpointing ends the source container
+      containers:
+        - name: xonotic
+          image: xonotic-reconnect:0.1
+          imagePullPolicy: Never
+          command: ["/home/xonotic/wrapper", "-i", "/home/xonotic/Xonotic/server_linux.sh",
+                    "-args", "+bot_number 4 +bot_join_empty 1"]
+          resources:
+            requests:
+              memory: 700Mi
+              cpu: 200m
