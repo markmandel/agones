@@ -102,7 +102,16 @@ create)
   $RUNC "${globals[@]}" restore --detach --lazy-pages --image-path "$dir/img/criu" \
     --work-path "$dir/work" --bundle "$bundle" --pid-file "$pidfile" --file-locks "$id"
   rc=$?
-  [ -n "$lent" ] && nsenter --net="$netns" ip addr del "$srcip/32" dev lo
+  if [ -n "$lent" ]; then
+    # Sockets still bound to the source IP lead nowhere: replies go to the old node. Destroy them
+    # (SOCK_DESTROY, kernel CONFIG_INET_DIAG_DESTROY) so their owners get an error at once and
+    # reconnect, rather than hang until a timeout.
+    if [ $rc = 0 ] && [ "${KILL_SOCKETS:-1}" = 1 ]; then
+      n=$(nsenter --net="$netns" ss -K -tn src "$srcip" | tail -n +2 | grep -c .)
+      log "closed $n TCP connections bound to the source IP $srcip"
+    fi
+    nsenter --net="$netns" ip addr del "$srcip/32" dev lo
+  fi
   if [ "$total" -gt 1 ] && { [ $rc != 0 ] || { echo "$id" >>"$podstate/restored"; [ "$(wc -l <"$podstate/restored")" -ge "$total" ]; }; }; then
     nsenter --net="$netns" iptables -D OUTPUT -o lo -p tcp --tcp-flags RST RST -j DROP 2>/dev/null &&
       log "all restored: loopback TCP resets allowed again"
