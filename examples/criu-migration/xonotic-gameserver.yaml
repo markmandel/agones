@@ -33,6 +33,12 @@ spec:
       nodeSelector:
         kubernetes.io/hostname: criu
       restartPolicy: Never   # checkpointing ends the source container
+      securityContext:
+        sysctls:
+          # Go >= 1.24 listens with MPTCP by default (the SDK sidecar), and CRIU can't dump MPTCP
+          # sockets: Go falls back to TCP when it's off. An unsafe sysctl: kubelet must allow it.
+          - name: net.mptcp.enabled
+            value: "0"
       containers:
         - name: xonotic
           image: xonotic-reconnect:0.1

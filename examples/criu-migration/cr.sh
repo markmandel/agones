@@ -219,23 +219,28 @@ lazysend)
   C=$(crictl ps --name "$ARG" -q --no-trunc | head -1)
   [ -n "$C" ] || { echo "no running container $ARG"; exit 1; }
   dst=$3; dport=$4; src=$5; lport=${6:-6303}
-  rm -rf $W/out && mkdir -p $W/out/img
+  rm -rf $W/out-$ARG && mkdir -p $W/out-$ARG/img
   B=$TASKS/$C
   upper=$(grep -o 'upperdir=[^,]*' <(grep " $B/rootfs " /proc/self/mountinfo) | cut -d= -f2)
-  tar -cf $W/out/img/rootfs-diff.tar --numeric-owner -C "$upper" .
-  echo "$src:$lport" >$W/out/img/source
-  rm -f $W/out/status && mkfifo $W/out/status
+  tar -cf $W/out-$ARG/img/rootfs-diff.tar --numeric-owner -C "$upper" .
+  echo "$src:$lport" >$W/out-$ARG/img/source
+  rm -f $W/out-$ARG/status && mkfifo $W/out-$ARG/status
   t0=$(ms)
   runc --root $RUNC_K8S checkpoint --lazy-pages --page-server "$src:$lport" --status-fd 3 \
-    --image-path $W/out/img/criu --work-path $W/out/work --file-locks "$C" 3>$W/out/status &
+    --image-path $W/out-$ARG/img/criu --work-path $W/out-$ARG/work --file-locks "$C" 3>$W/out-$ARG/status &
   dump=$!
-  head -c1 $W/out/status >/dev/null
+  # One byte once the state is dumped and the page server is up; EOF if the dump failed.
+  if [ -z "$(head -c1 $W/out-$ARG/status | od -An -tx1)" ]; then
+    wait $dump || true; echo "$ARG: dump failed, not sending"; exit 1
+  fi
   t1=$(ms)
-  tar -cf - -C $W/out/img . | socat -u - TCP:$dst:$dport
+  # Retried: in a multi-container pod the destination creates (and starts waiting in) this
+  # container only once the ones before it have started.
+  tar -cf - -C $W/out-$ARG/img . | socat -u - TCP:$dst:$dport,retry=600,interval=0.05
   t2=$(ms)
-  echo "lazy dump $((t1 - t0))ms (frozen), state $((t2 - t1))ms ($(du -sh $W/out/img | cut -f1))"
+  echo "$ARG: lazy dump $((t1 - t0))ms (frozen), state $((t2 - t1))ms ($(du -sh $W/out-$ARG/img | cut -f1))"
   wait $dump
-  echo "source exited $(($(ms) - t2))ms later, once all pages were fetched"
+  echo "$ARG: source exited $(($(ms) - t2))ms later, once all pages were fetched"
   ;;
 lazyrecv)
   # lazyrecv <n> <dst-pod> <src-ip> [port]: receive n pre-dumps (page servers) and the lazy
