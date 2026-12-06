@@ -16,7 +16,12 @@
 # Install the runc-mig wrapper (/home/docker/runc-mig) as containerd runtime handler runc-mig: the
 # runc shim with runc-mig as its runtime binary, passing migrate.agones.dev/* pod annotations
 # through. Run as root on a minikube (containerd config version 2) node, after CRIU is installed.
+# TCP=close restores TCP connections closed instead of established.
 set -euo pipefail
+# CRIU options runc uses for every checkpoint and restore. No network lock: the nodes have no
+# iptables-restore.
+mkdir -p /etc/criu
+{ echo tcp-established; [ "${TCP:-established}" = close ] && echo tcp-close; echo network-lock skip; } >/etc/criu/runc.conf
 install -m 0755 /home/docker/runc-mig /usr/local/bin/.runc-mig.new
 mv /usr/local/bin/.runc-mig.new /usr/local/bin/runc-mig
 mkdir -p /etc/containerd/conf.d

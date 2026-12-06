@@ -80,10 +80,34 @@ create)
   if [ ! -S "$dir/work/lazy-pages.socket" ]; then
     log "lazy-pages daemon didn't start"; echo "runc-mig: lazy-pages daemon didn't start" >&2; exit 1
   fi
-  if ! $RUNC "${globals[@]}" restore --detach --lazy-pages --image-path "$dir/img/criu" \
-    --work-path "$dir/work" --bundle "$bundle" --pid-file "$pidfile" --file-locks "$id"; then
-    log "restore failed"; exit 1
+  # Established TCP connections (CRIU tcp-established) are reconnected bound to the source pod's
+  # IP, which this pod doesn't have: lend it the address (on lo, so nothing else sees it) for the
+  # restore only. Loopback connections (game <-> SDK sidecar) then carry on; the others are dead,
+  # and the SDK sidecar notices its address changed and reconnects.
+  netns=$(jq -r '.linux.namespaces[] | select(.type == "network") | .path // empty' "$bundle/config.json")
+  # Restoring a socket out of TCP repair mode sends a window probe to its peer. If the peer is in
+  # a container not restored yet (kubelet creates them one by one), the kernel answers with a
+  # reset and the connection dies: drop resets on the pod's loopback until all are restored.
+  sb=$(jq -r '.annotations["io.kubernetes.cri.sandbox-id"] // empty' "$bundle/config.json")
+  podstate=$STATE/pod-$sb
+  total=$(jq -r '.annotations["migrate.agones.dev/receive"]' "$bundle/config.json" | tr ',' '\n' | grep -c .)
+  if [ "$total" -gt 1 ] && mkdir "$podstate" 2>/dev/null; then
+    nsenter --net="$netns" iptables -I OUTPUT -o lo -p tcp --tcp-flags RST RST -j DROP
+    log "dropping loopback TCP resets until all $total containers are restored"
+    (sleep 60; nsenter --net="$netns" iptables -D OUTPUT -o lo -p tcp --tcp-flags RST RST -j DROP 2>/dev/null) </dev/null >/dev/null 2>&1 &
   fi
+  srcip=$(cat "$dir/img/source-ip" 2>/dev/null)
+  lent=
+  if [ -n "$srcip" ] && nsenter --net="$netns" ip addr add "$srcip/32" dev lo 2>/dev/null; then lent=1; fi
+  $RUNC "${globals[@]}" restore --detach --lazy-pages --image-path "$dir/img/criu" \
+    --work-path "$dir/work" --bundle "$bundle" --pid-file "$pidfile" --file-locks "$id"
+  rc=$?
+  [ -n "$lent" ] && nsenter --net="$netns" ip addr del "$srcip/32" dev lo
+  if [ "$total" -gt 1 ] && { [ $rc != 0 ] || { echo "$id" >>"$podstate/restored"; [ "$(wc -l <"$podstate/restored")" -ge "$total" ]; }; }; then
+    nsenter --net="$netns" iptables -D OUTPUT -o lo -p tcp --tcp-flags RST RST -j DROP 2>/dev/null &&
+      log "all restored: loopback TCP resets allowed again"
+  fi
+  [ $rc = 0 ] || { log "restore failed"; exit 1; }
   touch "$STATE/$id.restored"
   log "restored in $(($(date +%s%3N) - t0))ms (memory still arriving), pid $(cat "$pidfile")"
   ;;

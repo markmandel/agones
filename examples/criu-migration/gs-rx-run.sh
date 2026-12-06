@@ -14,10 +14,12 @@
 # limitations under the License.
 
 # Migrate a Xonotic GameServer's game container (xonotic-gameserver.yaml, node 1) into a copy of
-# its pod on node 2 (runc-mig runtime, SDK sidecar included), with CRIU lazy pages. The game's
-# connection to the old sidecar is restored closed (/etc/criu/runc.conf tcp-close) and its
-# wrapper reconnects to the new pod's sidecar. MOVE_SIDECAR=1 migrates the SDK sidecar too (its
-# connections, including to the API server, restored closed). Needs Agones. Run from the host.
+# its pod on node 2 (runc-mig runtime), with CRIU lazy pages. Alone, the game's connection to the
+# SDK sidecar breaks and its wrapper must reconnect to the new pod's sidecar (needs CRIU tcp-close:
+# install-runc-mig-node.sh TCP=close). MOVE_SIDECAR=1 migrates the sidecar too, connections
+# restored established: the game's SDK connection survives, and the sidecar (a build with the
+# address watcher) reconnects to the API server. IMG overrides the game image. Needs Agones. Run
+# from the host.
 set -euo pipefail
 cd "$(dirname "$0")"
 P=${P:-criu} N1=${P:-criu} N2=${P:-criu}-m02 GS=xonotic-rx DST=xonotic-rx-dst
@@ -38,7 +40,7 @@ scores() { q "$1" | grep -o '|[0-9-]* [0-9]* "[^"]*"' | tr -d '|' | tr '\n' ' ';
 kubectl delete gs $GS --ignore-not-found --wait=true --timeout=120s >/dev/null
 kubectl delete pod $DST --ignore-not-found --wait=true --timeout=120s >/dev/null
 on $N2 truncate -s0 /run/runc-mig/runc-mig.log 2>/dev/null || true
-kubectl apply -f xonotic-gameserver.yaml >/dev/null
+sed "s|image: xonotic-reconnect:0.1|image: ${IMG:-xonotic-reconnect:0.1}|" xonotic-gameserver.yaml | kubectl apply -f - >/dev/null
 for _ in $(seq 120); do
   [ "$(kubectl get gs $GS -o jsonpath='{.status.state}')" = Ready ] && break; sleep 1
 done

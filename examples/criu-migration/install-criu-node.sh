@@ -22,7 +22,7 @@ if command -v criu >/dev/null && criu --version | grep -q "Version: $V"; then
 fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq build-essential pkg-config curl python3 python3-protobuf \
+apt-get install -y -qq build-essential pkg-config curl python3 python3-protobuf iptables \
   libprotobuf-dev libprotobuf-c-dev protobuf-c-compiler protobuf-compiler \
   libnl-3-dev libnet1-dev libcap-dev libbsd-dev libgnutls28-dev uuid-dev libdrm-dev iproute2 >/dev/null
 mkdir -p /opt/criu-src && cd /opt/criu-src

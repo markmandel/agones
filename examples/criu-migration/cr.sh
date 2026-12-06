@@ -224,6 +224,8 @@ lazysend)
   upper=$(grep -o 'upperdir=[^,]*' <(grep " $B/rootfs " /proc/self/mountinfo) | cut -d= -f2)
   tar -cf $W/out-$ARG/img/rootfs-diff.tar --numeric-owner -C "$upper" .
   echo "$src:$lport" >$W/out-$ARG/img/source
+  # The pod IP its established TCP connections are bound to, for the restore.
+  crictl inspectp "$(crictl inspect "$C" | jq -r .info.sandboxID)" | jq -r .status.network.ip >$W/out-$ARG/img/source-ip
   rm -f $W/out-$ARG/status && mkfifo $W/out-$ARG/status
   t0=$(ms)
   runc --root $RUNC_K8S checkpoint --lazy-pages --page-server "$src:$lport" --status-fd 3 \
