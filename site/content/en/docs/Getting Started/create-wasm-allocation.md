@@ -87,7 +87,11 @@ spec:
 EOF
 ```
 
-Wait for the `GameServers` to be `Ready`:
+```
+fleet.agones.dev/simple-game-server created
+```
+
+Wait for the `GameServers` to be `Ready`, which takes a few seconds:
 
 ```bash
 kubectl get gs
@@ -95,8 +99,8 @@ kubectl get gs
 
 ```
 NAME                             STATE   ADDRESS        PORT   NODE     AGE
-simple-game-server-m6j9d-8cpzv   Ready   192.168.49.2   7003   agones   7s
-simple-game-server-m6j9d-grv5q   Ready   192.168.49.2   7244   agones   7s
+simple-game-server-w96lf-9st4k   Ready   192.168.49.2   7902   agones   13s
+simple-game-server-w96lf-lsvl9   Ready   192.168.49.2   7753   agones   13s
 ```
 
 {{% alert title="Note" color="info" %}}
@@ -154,7 +158,14 @@ the module is cached. The `status` of the result looks similar to this:
 ```yaml
 status:
   address: 192.168.49.2
-  gameServerName: simple-game-server-m6j9d-8cpzv
+  addresses:
+  - address: 192.168.49.2
+    type: InternalIP
+  - address: agones
+    type: Hostname
+  - address: 10.244.0.46
+    type: PodIP
+  gameServerName: simple-game-server-w96lf-9st4k
   lists:
     freeSessions:
       capacity: 3
@@ -163,20 +174,20 @@ status:
       - session-3
   metadata:
     annotations:
-      agones.dev/last-allocated: "2026-12-18T03:12:16.964272337Z"
+      agones.dev/last-allocated: "2026-12-18T03:31:26.866967477Z"
       agones.dev/sdk-version: 1.63.0
       session: session-1
     labels:
       agones.dev/fleet: simple-game-server
-      agones.dev/gameserverset: simple-game-server-m6j9d
+      agones.dev/gameserverset: simple-game-server-w96lf
   nodeName: agones
   ports:
   - name: session-1
-    port: 7003
+    port: 7902
   - name: session-2
-    port: 7149
+    port: 7566
   - name: session-3
-    port: 7263
+    port: 7338
   source: local
   state: Allocated
 ```
@@ -227,9 +238,9 @@ done
 ```
 
 ```
-simple-game-server-m6j9d-8cpzv session-2 ["session-3"]
-simple-game-server-m6j9d-8cpzv session-3 []
-simple-game-server-m6j9d-grv5q session-1 ["session-2","session-3"]
+simple-game-server-w96lf-9st4k session-2 ["session-3"]
+simple-game-server-w96lf-9st4k session-3 []
+simple-game-server-w96lf-lsvl9 session-1 ["session-2","session-3"]
 ```
 
 The first `GameServer` was given out until all three of its sessions were in use, and only then was the next
@@ -238,14 +249,15 @@ The first `GameServer` was given out until all three of its sessions were in use
 ## Step 4: Free a Session
 
 When a session ends, the game server adds it back to the List through the Agones SDK, which makes it available to be
-allocated again. The `simple-game-server` can do this for us, with its `APPEND_LIST_VALUE` command. Replace
-`${GAMESERVER_NAME}` with the name of the first `GameServer`, to end its `session-2`:
+allocated again. The `simple-game-server` can do this for us, with its `APPEND_LIST_VALUE` command. End `session-2`
+on the first `GameServer`, which has all three of its sessions in use:
 
 ```bash
-GAMESERVER_NAME=simple-game-server-m6j9d-8cpzv
+# The GameServer whose last allocated session was session-3, so all of its sessions are in use
+GAMESERVER_NAME=$(kubectl get gs -o jsonpath='{.items[?(@.metadata.annotations.session=="session-3")].metadata.name}')
 IP=$(kubectl get gs ${GAMESERVER_NAME} -o jsonpath='{.status.address}')
 PORT=$(kubectl get gs ${GAMESERVER_NAME} -o jsonpath='{.status.ports[?(@.name=="session-1")].port}')
-echo "APPEND_LIST_VALUE freeSessions session-2" | nc -u ${IP} ${PORT}
+echo "APPEND_LIST_VALUE freeSessions session-2" | nc -u -w 1 ${IP} ${PORT}
 ```
 
 ```
@@ -260,7 +272,7 @@ kubectl create -f gameserverallocation.yaml \
 ```
 
 ```
-simple-game-server-m6j9d-8cpzv session-2 []
+simple-game-server-w96lf-9st4k session-2 []
 ```
 
 `session-2` on the first `GameServer` is allocated again, as that `GameServer` has the most sessions in use.
@@ -276,7 +288,15 @@ Get the hash of the module:
 curl -sL https://github.com/agones-dev/agones/raw/refs/heads/main/examples/allocation-wasm/plugin.wasm | sha256sum
 ```
 
-And add it to the `wasm` section of `gameserverallocation.yaml`, quoted, so it is always read as a string:
+The output is the hash, followed by `-`. The hash changes whenever the example plugin is rebuilt:
+
+```
+0cbd0dfef0f524f5d0125fca155d60b7b0977286484c649101417cdb2db725d2  -
+```
+
+On macOS, use `shasum -a 256` instead of `sha256sum`.
+
+Add the hash to the `wasm` section of `gameserverallocation.yaml`, quoted, so it is always read as a string:
 
 ```yaml
   wasm:
@@ -289,6 +309,19 @@ And add it to the `wasm` section of `gameserverallocation.yaml`, quoted, so it i
     hash: '<sha256 hash of the module>'
 ```
 
+And allocate again:
+
+```bash
+kubectl create -f gameserverallocation.yaml \
+  -o jsonpath='{.status.gameServerName} {.status.metadata.annotations.session} {.status.lists.freeSessions.values}{"\n"}'
+```
+
+```
+simple-game-server-w96lf-lsvl9 session-2 ["session-3"]
+```
+
+If you change a character of the hash, the allocation fails with a `hash mismatch` error instead.
+
 Setting a `hash` also lets you roll out a new version of a module at the same URL: Agones caches compiled modules by
 where they come from and their hash, so changing the `hash` makes it load the module again.
 
@@ -298,6 +331,10 @@ You can delete the Fleet with the following command, which also deletes its `Gam
 
 ```bash
 kubectl delete fleet simple-game-server
+```
+
+```
+fleet.agones.dev "simple-game-server" deleted from default namespace
 ```
 
 ## Creating Your Own Wasm Allocation Plugin
@@ -343,11 +380,15 @@ for more details.
 ## Troubleshooting Guide
 
 If a Wasm plugin fails, the allocation fails with an error, and the `GameServer` is not changed. The error is
-returned to the caller, and is also logged by the `agones-extensions` and `agones-allocator` pods:
+returned to the caller, and is also logged by Agones. For a `GameServerAllocation`, check the logs of all of the
+`agones-extensions` pods:
 
 ```bash
-kubectl logs -n agones-system deployment/agones-extensions | grep -i wasm
+kubectl logs -n agones-system -l agones.dev/role=extensions --tail=-1 | grep "Wasm plugin"
 ```
+
+For the [Allocator Service]({{< relref "../Advanced/allocator-service.md" >}}), check the `agones-allocator` pods
+instead, with `-l multicluster.agones.dev/role=allocator`.
 
 ### Common Error Messages
 
@@ -359,21 +400,21 @@ The `WasmAllocation` feature gate is not enabled. See the [Prerequisites](#prere
 
 **Function not found:**
 ```
-could not apply the Wasm plugin to the selected GameServer: agones.dev/agones/pkg/util/wasm.Cache: wasm function "allocateSession" does not exist
+Error from server (InternalError): error when creating "gameserverallocation.yaml": an error on the server ("agones.dev/agones/pkg/gameserverallocations.Allocator: agones.dev/agones/pkg/gameserverallocations: could not apply the Wasm plugin to the selected GameServer: agones.dev/agones/pkg/util/wasm.Cache: wasm function \"allocateSession\" does not exist") has prevented the request from succeeding (post gameserverallocations.allocation.agones.dev)
 ```
 The `function` specified in the configuration is not exported by the Wasm module. Check that it matches an exported
 function in your Wasm module.
 
 **Hash verification failed:**
 ```
-could not apply the Wasm plugin to the selected GameServer: agones.dev/agones/pkg/util/wasm.Cache: failed to compile wasm module from https://github.com/agones-dev/agones/raw/refs/heads/main/examples/allocation-wasm/plugin.wasm: hash mismatch for module 'main'
+Error from server (InternalError): error when creating "gameserverallocation.yaml": an error on the server ("agones.dev/agones/pkg/gameserverallocations.Allocator: agones.dev/agones/pkg/gameserverallocations: could not apply the Wasm plugin to the selected GameServer: agones.dev/agones/pkg/util/wasm.Cache: failed to compile wasm module from https://github.com/agones-dev/agones/raw/refs/heads/main/examples/allocation-wasm/plugin.wasm: hash mismatch for module 'main'") has prevented the request from succeeding (post gameserverallocations.allocation.agones.dev)
 ```
 The SHA256 hash of the downloaded Wasm module does not match the `hash` in the configuration. Check that you are
 using the correct hash for your Wasm module.
 
 **Failed to download the Wasm module:**
 ```
-could not apply the Wasm plugin to the selected GameServer: agones.dev/agones/pkg/util/wasm.Cache: bad status code 404 fetching wasm module from https://github.com/agones-dev/agones/raw/refs/heads/main/examples/allocation-wasm/pluginZZZ.wasm
+Error from server (InternalError): error when creating "gameserverallocation.yaml": an error on the server ("agones.dev/agones/pkg/gameserverallocations.Allocator: agones.dev/agones/pkg/gameserverallocations: could not apply the Wasm plugin to the selected GameServer: agones.dev/agones/pkg/util/wasm.Cache: bad status code 404 fetching wasm module from https://github.com/agones-dev/agones/raw/refs/heads/main/examples/allocation-wasm/pluginZZZ.wasm") has prevented the request from succeeding (post gameserverallocations.allocation.agones.dev)
 ```
 Agones cannot download the Wasm module from the URL in the configuration. Check that the URL is reachable from inside
 the cluster, and that any Service it uses is running.
