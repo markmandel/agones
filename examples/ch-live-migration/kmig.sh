@@ -36,6 +36,7 @@
 #   src: kmig.sh restart-virtiofsd <id>  after a failed send: start a new virtiofsd on the
 #        source's socket, for CH to reconnect to and load the saved state into
 #   src: kmig.sh trace-ch <id>     strace the sandbox's CH (writes, exit) to $W/ch-strace.log
+#   dst: kmig.sh drop-stale-ips <id> <pod-ip>   after a receive: remove the source pods' addresses
 #   any: kmig.sh query - <ip> [kind]   one UDP request to the workload (kind: guest, xonotic)
 #   any: kmig.sh mig-events <id>   CH's migration events for a sandbox (memory iterations etc.)
 #   any: kmig.sh guest-mem <id>    guest memory use and the largest processes (debug console)
@@ -178,6 +179,14 @@ trace-ch)
     >/dev/null 2>&1 </dev/null &
   sleep 1; echo "tracing CH $ch"
   ;;
+drop-stale-ips)
+  # drop-stale-ips <id> <pod-ip>: the agent adds the destination's address but keeps the old ones,
+  # so the guest treats the source node's pod subnet as on-link (its pods, maybe cluster DNS, are
+  # unreachable) and may use a dead source address. A stand-in for the agent doing it itself
+  # (kata-containers#14399). promote_secondaries: deleting a primary mustn't take the others along.
+  bash "$0" console "$ID" "sysctl -qw net.ipv4.conf.eth0.promote_secondaries=1; for a in \$(ip -4 -o addr show eth0 | awk '{print \$4}'); do [ \${a%/*} = $3 ] || ip addr del \$a dev eth0; done; ip -4 -o addr show eth0" |
+    tr -d '\r' | grep -E '^[0-9]+: eth0'
+  ;;
 pod-ip)
   # pod-ip <placeholder-id>: the pod IP of a waiting placeholder. kubelet doesn't publish it
   # while CreateContainer blocks, and crictl's status call goes through the busy shim, so read
@@ -231,8 +240,9 @@ send)
 migrate-out)
   # migrate-out <id> <dst-ip> [port]: ask the source pod's (kata-clh-mig) shim to live-migrate its
   # VM to a waiting placeholder. Returns when the migration finished (200) or failed (500).
+  # TIMEOUT=<seconds> makes the shim cancel a slower migration.
   curl -sS --max-time 660 --unix-socket "$MGMT" -X POST \
-    "http://localhost/migrate?dest=$3:${4:-6000}" -w "HTTP %{http_code}\n"
+    "http://localhost/migrate?dest=$3:${4:-6000}${TIMEOUT:+&timeout=$TIMEOUT}" -w "HTTP %{http_code}\n"
   ;;
 bridge-in)
   # bridge-in - [port] [unix-path]: for a receive-mode placeholder pod (kata-clh-mig shim). Its

@@ -99,6 +99,7 @@ sleep 2
 T0=$(on $N1 date +%T.%3N | tr -d '\r')
 on $N1 bash $K migrate-out "$S" $N2IP 6000
 kubectl wait pod/$DST --for=condition=Ready --timeout=90s >/dev/null || echo "placeholder not Ready"
+on $N2 bash $K drop-stale-ips "$D" "$DIP"
 sleep 3
 on $N1 bash $K probe-stop src
 on $N1 bash $K probe-stop dst

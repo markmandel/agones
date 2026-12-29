@@ -100,16 +100,26 @@ if [ "${UNPLUG:-0}" = 1 ]; then on $N1 bash $K unplug "$S"; fi
 [ "${FAIL:-}" = dst-virtiofsd ] && on $N2 bash $K break-virtiofsd "$D"
 # RESTART=1 (with FAIL): start a new source virtiofsd once the send fails, as the management
 # layer has to for CH to reconnect (cloud-hypervisor#9522).
+# STALL=1: first send to a port that accepts and never answers. The shim has to cancel it after the
+# timeout and keep the VM running here, and the real migration after it has to work.
+if [ "${STALL:-0}" = 1 ]; then
+  on $N2 "bash -c '(setsid nohup timeout 60 socat TCP-LISTEN:6009,reuseaddr,fork SYSTEM:\"sleep 60\" >/dev/null 2>&1 </dev/null &)'"
+  echo "stalled send: $(on $N1 TIMEOUT=5 bash $K migrate-out "$S" $N2IP 6009 | tr -d '\r')"
+  echo "source after the cancelled send: $(q $SIP)"
+  T0=$(on $N1 date +%T.%3N | tr -d '\r')
+fi
 out=$(on $N1 bash $K migrate-out "$S" $N2IP 6000 | tr -d '\r' || true); echo "$out"
 if [ "${RESTART:-0}" = 1 ] && ! grep -q 'HTTP 200' <<<"$out"; then
   on $N1 bash $K restart-virtiofsd "$S"
 fi
 kubectl wait pod/mig-dst --for=condition=Ready --timeout=60s >/dev/null
+on $N2 bash $K drop-stale-ips "$D" "$DIP"
 sleep 3
 on $N1 bash $K probe-stop src
 on $N1 bash $K probe-stop dst
 kubectl get pod mig-src mig-dst -o wide
 echo "after, at pod 2 IP $DIP: $(q $DIP)"
+echo "from its own node: $(on $N2 bash $K query - "$DIP" $QKIND | tr -d '\r')"
 echo "CH migration events (source):"
 on $N1 bash $K mig-events "$S"
 on $N1 bash $K outage - "$T0"

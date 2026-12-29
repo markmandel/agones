@@ -17,6 +17,25 @@
 # copied) from /home/docker and, the first time, the kata-clh-mig config and containerd runtime.
 set -e
 DEF=/opt/kata/share/defaults/kata-containers/runtimes
+# systemd disables cpuset on pod slices when no unit asks for it; kubelet (systemd cgroup driver)
+# then sees the pod cgroup as missing and kills Burstable Kata pods' containers on its next sync
+# (kubernetes/kubernetes#131567), about once a minute, and kills a migration placeholder outright.
+# Asking for all CPUs on every kubepods-* slice keeps cpuset enabled without restricting anything.
+D=/etc/systemd/system/kubepods-.slice.d
+CPUSET="[Slice]
+AllowedCPUs=0-$(($(nproc) - 1))"
+if [ "$(cat $D/50-cpuset.conf 2>/dev/null)" != "$CPUSET" ]; then
+  mkdir -p $D && echo "$CPUSET" >$D/50-cpuset.conf && systemctl daemon-reload
+  echo "kubepods cpuset drop-in installed"
+fi
+if [ -f /home/docker/cloud-hypervisor-mig ]; then
+  # Copy then rename: running VMs keep the old binary's inode.
+  install -m 0755 /home/docker/cloud-hypervisor-mig /opt/kata/bin/.cloud-hypervisor-mig.new
+  mv /opt/kata/bin/.cloud-hypervisor-mig.new /opt/kata/bin/cloud-hypervisor-mig
+  /opt/kata/bin/cloud-hypervisor-mig --version
+fi
+# The rest is for the Go shim (GO=0 leaves it out).
+[ -f /home/docker/containerd-shim-kata-mig-v2 ] || exit 0
 install -m 0755 /home/docker/containerd-shim-kata-mig-v2 /opt/kata/bin/containerd-shim-kata-mig-v2
 if [ ! -d $DEF/clh-mig ]; then
   cp -a $DEF/clh $DEF/clh-mig
@@ -25,15 +44,11 @@ if [ ! -d $DEF/clh-mig ]; then
   printf '[agent.kata]\ndebug_console_enabled = true\n' >$DEF/clh-mig/config.d/90-debug-console.toml
 fi
 if [ -f /home/docker/cloud-hypervisor-mig ]; then
-  # Copy then rename: running VMs keep the old binary's inode.
-  install -m 0755 /home/docker/cloud-hypervisor-mig /opt/kata/bin/.cloud-hypervisor-mig.new
-  mv /opt/kata/bin/.cloud-hypervisor-mig.new /opt/kata/bin/cloud-hypervisor-mig
   cat >$DEF/clh-mig/config.d/80-cloud-hypervisor.toml <<'TOML'
 [hypervisor.clh]
 path = "/opt/kata/bin/cloud-hypervisor-mig"
 valid_hypervisor_paths = ["/opt/kata/bin/cloud-hypervisor", "/opt/kata/bin/cloud-hypervisor-mig"]
 TOML
-  /opt/kata/bin/cloud-hypervisor-mig --version
 fi
 # Gratuitous ARP when the agent re-targets and brings up a migrated NIC, so the new node learns
 # the pod's MAC right away instead of on the next ARP retry (~1s). Lives in guest memory, so it
@@ -67,17 +82,6 @@ if ! grep -q 'conf.d/kata-clh-mig.toml' /etc/containerd/config.toml; then
   sed -i 's|^imports = \[\(.*\)\]$|imports = [\1, "/etc/containerd/conf.d/kata-clh-mig.toml"]|' \
     /etc/containerd/config.toml
   RESTART=1
-fi
-# systemd disables cpuset on pod slices when no unit asks for it; kubelet (systemd cgroup driver)
-# then sees the pod cgroup as missing and kills Burstable Kata pods' containers on its next sync
-# (kubernetes/kubernetes#131567), about once a minute, and kills a migration placeholder outright.
-# Asking for all CPUs on every kubepods-* slice keeps cpuset enabled without restricting anything.
-D=/etc/systemd/system/kubepods-.slice.d
-CPUSET="[Slice]
-AllowedCPUs=0-$(($(nproc) - 1))"
-if [ "$(cat $D/50-cpuset.conf 2>/dev/null)" != "$CPUSET" ]; then
-  mkdir -p $D && echo "$CPUSET" >$D/50-cpuset.conf && systemctl daemon-reload
-  echo "kubepods cpuset drop-in installed"
 fi
 if [ -n "$RESTART" ]; then
   systemctl restart containerd

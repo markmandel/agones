@@ -20,6 +20,7 @@
 # Usage: [P=<minikube profile>] [RS=<runtime-rs checkout>] install-mig-shim.sh [kata-containers dir] [cloud-hypervisor dir]
 #   RS also installs the runtime-rs (Rust) migration shim as kata-clh-rs-mig, from
 #   <RS>/target/x86_64-unknown-linux-musl/release/containerd-shim-kata-v2 (build it first).
+#   GO=0 (with RS) skips the Go shim and its kata-clh-mig class: runtime-rs is where this is heading.
 #   P defaults to migration (kvm2); mig-docker is the docker-driver profile (host kernel).
 #   defaults ~/workspace/kata-containers and ~/workspace/cloud-hypervisor (skipped if missing).
 #   CH >= v55 needs host kernel 6.8; on minikube (6.6) check out the CH fork's v55-kernel-6.6 branch.
@@ -29,8 +30,11 @@ CHDIR=${2:-$HOME/workspace/cloud-hypervisor}
 P=${P:-migration}
 K="kubectl --context $P"
 
-make -C "$KATA/src/runtime" containerd-shim-v2 >/dev/null
-"$KATA/src/runtime/containerd-shim-kata-v2" --version
+GO=${GO:-1}
+if [ "$GO" = 1 ]; then
+  make -C "$KATA/src/runtime" containerd-shim-v2 >/dev/null
+  "$KATA/src/runtime/containerd-shim-kata-v2" --version
+fi
 CHBIN=
 if [ -d "$CHDIR" ]; then
   # Static glibc build: the nodes run Buildroot, and a musl build needs musl-gcc for zstd-sys.
@@ -42,7 +46,7 @@ fi
 
 for node in $($K get nodes -o jsonpath='{.items[*].metadata.name}'); do
   echo "== $node"
-  minikube -p $P cp "$KATA/src/runtime/containerd-shim-kata-v2" "$node:/home/docker/containerd-shim-kata-mig-v2"
+  [ "$GO" = 1 ] && minikube -p $P cp "$KATA/src/runtime/containerd-shim-kata-v2" "$node:/home/docker/containerd-shim-kata-mig-v2"
   [ -n "$CHBIN" ] && minikube -p $P cp "$CHBIN" "$node:/home/docker/cloud-hypervisor-mig"
   minikube -p $P cp "$(dirname "$0")/install-mig-shim-node.sh" "$node:/home/docker/install-mig-shim-node.sh"
   # Run a copied script: `minikube ssh` never closes stdin, so `bash -s` with a heredoc hangs.
@@ -60,6 +64,7 @@ if [ -n "${RS:-}" ]; then
     jq '.metadata = {name: "kata-clh-rs-mig"} | .handler = "kata-clh-rs-mig"' | $K apply -f -
 fi
 
+[ "$GO" = 1 ] || { $K get runtimeclass kata-clh-rs-mig; exit; }
 $K get runtimeclass kata-clh-mig >/dev/null 2>&1 || $K get runtimeclass kata-clh -o json |
   jq '.metadata = {name: "kata-clh-mig"} | .handler = "kata-clh-mig"' | $K apply -f -
 $K get runtimeclass kata-clh-mig
